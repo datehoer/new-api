@@ -108,6 +108,15 @@ func GetGeminiVersionSetting(key string) string {
 	return geminiSettings.VersionSettings["default"]
 }
 
+// IsNanoBananaModel matches native model IDs, without Google's resource prefix.
+func IsNanoBananaModel(model string) bool {
+	switch model {
+	case "gemini-nano-banana-3", "gemini-nano-banana-2.1", "nano-banana-pro-preview":
+		return true
+	}
+	return false
+}
+
 func IsGeminiModelSupportImagine(model string) bool {
-	return slices.Contains(geminiSettings.SupportedImagineModels, model)
+	return IsNanoBananaModel(model) || slices.Contains(geminiSettings.SupportedImagineModels, model)
 }

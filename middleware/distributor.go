@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/MoeForge/moego/ojson"
@@ -50,6 +51,23 @@ func Distribute() func(c *gin.Context) {
 		if err != nil {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
+		}
+		// Gemini clients put the resource prefix in the path. Resolve the
+		// configured ID before model limits, channel selection and pricing.
+		if model_setting.IsNanoBananaModel(modelRequest.Model) &&
+			(strings.HasSuffix(requestPath, ":generateContent") || strings.HasSuffix(requestPath, ":streamGenerateContent")) {
+			group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+			groups := []string{group}
+			if group == "auto" {
+				groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+			}
+			// Preserve existing routes, including deliberately disabled ones.
+			if exists, err := model.IsModelConfiguredForGroups(groups, modelRequest.Model); err == nil && !exists {
+				prefixed := "models/" + modelRequest.Model
+				if configured, err := model.IsModelConfiguredForGroups(groups, prefixed); err == nil && configured {
+					modelRequest.Model = prefixed
+				}
+			}
 		}
 		_, pinned, _ := constraints.ResolvedPin()
 		if !pinned {

@@ -66,8 +66,9 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
-	if !strings.HasPrefix(info.UpstreamModelName, "imagen") {
-		return nil, errors.New("not supported model for image generation, only imagen models are supported")
+	banana := model_setting.IsNanoBananaModel(info.UpstreamModelName) && info.RelayMode == constant.RelayModeImagesGenerations
+	if !banana && !strings.HasPrefix(info.UpstreamModelName, "imagen") {
+		return nil, errors.New("not supported model for image generation, only Imagen and Nano Banana models are supported")
 	}
 
 	// convert size to aspect ratio but allow user to specify aspect ratio
@@ -78,7 +79,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 			aspectRatio = size
 		} else {
 			switch size {
-			case "256x256", "512x512", "1024x1024":
+			case "auto", "256x256", "512x512", "1024x1024":
 				aspectRatio = "1:1"
 			case "1536x1024":
 				aspectRatio = "3:2"
@@ -88,8 +89,34 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 				aspectRatio = "9:16"
 			case "1792x1024":
 				aspectRatio = "16:9"
+			default:
+				if banana {
+					return nil, types.NewErrorWithStatusCode(errors.New("unsupported image size, specify an aspect ratio"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
 			}
 		}
+	}
+
+	if banana {
+		if strings.TrimSpace(request.Prompt) == "" || lo.FromPtrOr(request.N, uint(1)) != 1 ||
+			lo.FromPtr(request.Stream) || info.IsStream || len(request.Image) != 0 || len(request.Images) != 0 || len(request.Mask) != 0 {
+			return nil, types.NewErrorWithStatusCode(errors.New("Nano Banana requires one non-streaming text-to-image prompt (n=1)"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		config := map[string]string{"aspectRatio": aspectRatio}
+		switch request.Quality {
+		case "high", "hd", "2K":
+			config["imageSize"] = "2K"
+		case "1K", "4K":
+			config["imageSize"] = request.Quality
+		}
+		imageConfig, err := common.Marshal(config)
+		if err != nil {
+			return nil, err
+		}
+		return &dto.GeminiChatRequest{
+			Contents:         []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: request.Prompt}}}},
+			GenerationConfig: dto.GeminiChatGenerationConfig{ResponseModalities: []string{"IMAGE"}, ImageConfig: imageConfig},
+		}, nil
 	}
 
 	// build gemini imagen request
@@ -135,18 +162,28 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 // request names none, as Google's GenAI SDK documents it ("currently 4").
 const imagenDefaultSampleCount = 4
 
-// OutboundImageCount reads the image count of an image request body:
+// OutboundImageCount reads the image count of an image request body.
+// Nano Banana uses a single generateContent candidate.
+//
 // Imagen generates parameters.sampleCount images, and its default without
 // one.
 func (a *Adaptor) OutboundImageCount(body []byte) (*uint, error) {
 	var request struct {
-		Instances  any `json:"instances"`
-		Parameters struct {
+		Contents         any                            `json:"contents"`
+		GenerationConfig dto.GeminiChatGenerationConfig `json:"generationConfig"`
+		Instances        any                            `json:"instances"`
+		Parameters       struct {
 			SampleCount *uint `json:"sampleCount"`
 		} `json:"parameters"`
 	}
 	if err := common.Unmarshal(body, &request); err != nil {
 		return nil, err
+	}
+	if request.Contents != nil && request.Instances == nil && request.Parameters.SampleCount == nil {
+		if lo.FromPtrOr(request.GenerationConfig.CandidateCount, 1) != 1 {
+			return nil, errors.New("Nano Banana requires candidateCount=1")
+		}
+		return common.GetPointer(uint(1)), nil
 	}
 	if request.Parameters.SampleCount == nil && request.Instances != nil {
 		return common.GetPointer(uint(imagenDefaultSampleCount)), nil
@@ -301,6 +338,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		}
 	}
 
+	if info.RelayMode == constant.RelayModeImagesGenerations && model_setting.IsNanoBananaModel(info.UpstreamModelName) {
+		return nanoBananaImageResponse(c, info, resp)
+	}
 	if strings.HasPrefix(info.UpstreamModelName, "imagen") {
 		return GeminiImageHandler(c, info, resp)
 	}

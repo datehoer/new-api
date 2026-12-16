@@ -799,3 +799,47 @@ func FetchGeminiModels(baseURL, apiKey string, setting dto.ChannelSettings) ([]s
 
 	return allModels, nil
 }
+
+// generateContent returns inline parts, unlike Imagen's predictions. A 200
+// without an image can still have consumed quota, so never replay it.
+func nanoBananaImageResponse(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	defer service.CloseResponseBodyGracefully(resp)
+	body, err := io.ReadAll(resp.Body)
+	var result dto.GeminiChatResponse
+	if err == nil {
+		err = common.Unmarshal(body, &result)
+	}
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+	info.ObserveResponseModel(ojson.GetBytes(body, "modelVersion").Str)
+	images := dto.ImageResponse{Created: common.GetTimestamp()}
+	for _, candidate := range result.Candidates {
+		for _, part := range candidate.Content.Parts {
+			data := part.InlineData
+			if part.Thought || data == nil || strings.TrimSpace(data.Data) == "" {
+				continue
+			}
+			mediaType, _, err := mime.ParseMediaType(data.MimeType)
+			if err != nil || !strings.HasPrefix(mediaType, "image/") {
+				continue
+			}
+			images.Data = append(images.Data, dto.ImageData{B64Json: data.Data})
+		}
+	}
+	if len(images.Data) == 0 {
+		if result.PromptFeedback != nil && result.PromptFeedback.BlockReason != nil {
+			info.PerformanceBusinessRejection = true
+			return nil, types.NewOpenAIError(errors.New("Gemini blocked the image prompt"), types.ErrorCodePromptBlocked, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		return nil, types.NewOpenAIError(errors.New("Gemini returned no image"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+	payload, err := common.Marshal(images)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeBadResponseBody, types.ErrOptionWithSkipRetry())
+	}
+	info.UpdateImageCount(int64(len(images.Data)))
+	usage := buildUsageFromGeminiResponse(c, info, &result)
+	service.IOCopyBytesGracefully(c, resp, payload)
+	return &usage, nil
+}

@@ -619,3 +619,41 @@ func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 	assert.Equal(t, "alpha", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
 	assert.Equal(t, "alpha", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
 }
+
+func TestGeminiImageResourceNameResolution(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	const modelID = "gemini-nano-banana-3"
+	for _, ch := range []*model.Channel{
+		{Group: "images,dual", Models: "models/" + modelID, Status: common.ChannelStatusEnabled},
+		{Group: "dual", Models: modelID, Status: common.ChannelStatusEnabled},
+	} {
+		ch.Type = constant.ChannelTypeOpenAI
+		ch.Key = "routing-test"
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, ch.AddAbilities(db))
+	}
+	model.InitChannelCache()
+	for _, tc := range []struct {
+		group, allowed string
+		status         int
+	}{
+		{"images", "models/" + modelID, 204},
+		{"images", modelID, 403},
+		{"dual", modelID, 204},
+		{"other", modelID, 404},
+	} {
+		router := gin.New()
+		router.POST("/v1beta/models/*path", func(c *gin.Context) {
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, true)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{tc.allowed: true})
+		}, Distribute(), func(c *gin.Context) {
+			assert.Equal(t, tc.allowed, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+			c.Status(http.StatusNoContent)
+		})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("POST", "/v1beta/models/"+modelID+":generateContent", nil))
+		assert.Equal(t, tc.status, w.Code, w.Body.String())
+	}
+}

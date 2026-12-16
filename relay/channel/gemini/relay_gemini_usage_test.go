@@ -12,6 +12,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/tokenkit"
@@ -1027,5 +1029,80 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 			}
 			assert.Equal(t, tt.want, counts)
 		})
+	}
+}
+
+func TestNanoBananaNativeRelay(t *testing.T) {
+	const google = "https://generativelanguage.googleapis.com"
+	a := &Adaptor{}
+	for _, name := range []string{"gemini-nano-banana-3", "gemini-nano-banana-2.1", "nano-banana-pro-preview"} {
+		t.Run(name, func(t *testing.T) {
+			id := "models/" + name
+			info := &relaycommon.RelayInfo{OriginModelName: id, RelayMode: relayconstant.RelayModeImagesGenerations, RelayFormat: types.RelayFormatOpenAIImage,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, ChannelBaseUrl: google + "/v1beta/openai", UpstreamModelName: id}}
+			helper.RouteNanoBanana(info)
+			assert.Equal(t, constant.APITypeGemini, info.ApiType)
+			assert.Equal(t, id, info.OriginModelName)
+			url, err := a.GetRequestURL(info)
+			require.NoError(t, err)
+			assert.Equal(t, google+"/v1beta/models/"+name+":generateContent", url)
+			req, err := a.ConvertImageRequest(nil, info, dto.ImageRequest{Prompt: "red sailboat", Size: "1536x1024"})
+			require.NoError(t, err)
+			body, err := common.Marshal(req)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"contents":[{"role":"user","parts":[{"text":"red sailboat"}]}],"generationConfig":{"responseModalities":["IMAGE"],"imageConfig":{"aspectRatio":"3:2"}}}`, string(body))
+			n, err := a.OutboundImageCount(body)
+			require.NoError(t, err)
+			require.NotNil(t, n)
+			assert.Equal(t, uint(1), *n)
+			_, err = a.OutboundImageCount([]byte(`{"contents":[],"generationConfig":{"candidateCount":2}}`))
+			require.Error(t, err)
+			_, err = a.ConvertImageRequest(nil, info, dto.ImageRequest{Prompt: "two", N: common.GetPointer(uint(2))})
+			var bad *types.NewAPIError
+			require.ErrorAs(t, err, &bad)
+			assert.True(t, types.IsSkipRetryError(bad))
+			assert.Equal(t, http.StatusBadRequest, bad.StatusCode)
+
+			info.PriceData.UsePrice = true
+			response := `{"candidates":[{"content":{"parts":[{"text":"ok"},{"thought":true,"inlineData":{"mimeType":"image/png","data":"dGVzdA=="}},{"inlineData":{"mimeType":"image/jpeg","data":"YWJj"}},{"inlineData":{"mimeType":"image/png","data":"ZGVm"}},{"inlineData":{"mimeType":"audio/pcm","data":"ZGVm"}},{"inlineData":{"mimeType":"image/jpeg","data":""}}]}}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1234,"totalTokenCount":1241}}`
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/v1/images/generations", nil)
+			usage, apiErr := a.DoResponse(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, info)
+			require.Nil(t, apiErr)
+			assert.Equal(t, 1241, usage.(*dto.Usage).TotalTokens)
+			var out dto.ImageResponse
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &out))
+			assert.Equal(t, []dto.ImageData{{B64Json: "YWJj"}, {B64Json: "ZGVm"}}, out.Data)
+			assert.Equal(t, 2.0, info.PriceData.OtherRatios()["n"])
+			for _, empty := range []string{`{"candidates":[{"content":{"parts":[{"text":"no image"}]}}]}`, `{"promptFeedback":{"blockReason":"SAFETY"}}`, "{"} {
+				_, apiErr = a.DoResponse(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(empty))}, info)
+				require.NotNil(t, apiErr)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+			}
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.RelayFormat = types.RelayFormatOpenAI
+			chat, err := a.ConvertOpenAIRequest(c, info, &dto.GeneralOpenAIRequest{Model: id, Messages: []dto.Message{{Role: "user", Content: "draw a boat"}}})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"TEXT", "IMAGE"}, chat.(*dto.GeminiChatRequest).GenerationConfig.ResponseModalities)
+			chatResponse := responseGeminiChat2OpenAI(c, &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{InlineData: &dto.GeminiInlineData{MimeType: "image/jpeg", Data: "YWJj"}}}}}}})
+			require.NotEmpty(t, chatResponse.Choices)
+			assert.Contains(t, chatResponse.Choices[0].Message.Content, "data:image/jpeg;base64,YWJj")
+		})
+	}
+	for _, tc := range []struct {
+		base, id string
+		pass     bool
+	}{
+		{"https://example.org/v1beta/openai", "models/gemini-nano-banana-3", false},
+		{google + "/v1beta/openai", "models/gemini-4-carbon", false},
+		{google + "/v1beta/openai", "models/gemini-nano-banana-3", true},
+	} {
+		info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeChatCompletions, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, ApiType: constant.APITypeOpenAI, ChannelBaseUrl: tc.base, UpstreamModelName: tc.id}}
+		info.ChannelSetting.PassThroughBodyEnabled = tc.pass
+		helper.RouteNanoBanana(info)
+		assert.Equal(t, constant.APITypeOpenAI, info.ApiType)
+		assert.Equal(t, tc.base, info.ChannelBaseUrl)
+		assert.Equal(t, tc.id, info.UpstreamModelName)
 	}
 }
