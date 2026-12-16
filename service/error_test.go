@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,6 +121,47 @@ func TestRelayErrorHandlerKeepsOpenAIErrorMessage(t *testing.T) {
 
 	require.NotNil(t, newAPIError)
 	require.Equal(t, message, newAPIError.Error())
+}
+
+func TestRelayUpstreamErrorMessages(t *testing.T) {
+	previous := types.UnmaskUpstreamErrorMessages.Load()
+	t.Cleanup(func() { types.UnmaskUpstreamErrorMessages.Store(previous) })
+	message := `"thinking.type.enabled" is not supported. Use "thinking.type.adaptive" and "output_config.effort". Upstream 203.0.113.10.`
+	masked := `"thinking.type.enabled" is not supported. Use "thinking.type.adaptive" and "output_config.effort". Upstream ***.***.***.***.`
+	body, err := common.Marshal(map[string]any{
+		"type":  "error",
+		"error": types.ClaudeError{Message: message, Type: "invalid_request_error"},
+	})
+	require.NoError(t, err)
+	for _, unmask := range []bool{false, true} {
+		types.UnmaskUpstreamErrorMessages.Store(unmask)
+		want := masked
+		if unmask {
+			want = message
+		}
+		parsed := RelayErrorHandler(context.Background(), &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(bytes.NewReader(body)),
+		}, false)
+		require.NotNil(t, parsed)
+		for _, providerErr := range []*types.NewAPIError{
+			parsed,
+			types.WithClaudeError(types.ClaudeError{Message: message, Type: "invalid_request_error"}, http.StatusBadRequest),
+		} {
+			assert.Equal(t, want, providerErr.ToOpenAIError().Message)
+			assert.Equal(t, want, providerErr.ToClaudeError().Message)
+			assert.Equal(t, "invalid_request_error", providerErr.ToClaudeError().Type)
+			assert.Equal(t, http.StatusBadRequest, providerErr.StatusCode)
+			assert.Equal(t, masked, providerErr.MaskSensitiveError())
+		}
+		internal := types.NewError(errors.New(message), types.ErrorCodeDoRequestFailed)
+		assert.Equal(t, masked, internal.ToOpenAIError().Message)
+		assert.Equal(t, masked, internal.ToClaudeError().Message)
+		parsed.SetMessage(common.MessageWithRequestId(parsed.Error(), "test-request-id"))
+		assert.Equal(t, want+" (request id: test-request-id)", parsed.ToClaudeError().Message)
+	}
+	withCode := types.WithOpenAIError(types.OpenAIError{Message: message, Type: "invalid_request_error", Code: "context_length_exceeded"}, http.StatusBadRequest)
+	assert.Equal(t, "context_length_exceeded", withCode.ToClaudeError().Type)
 }
 
 func TestRelayErrorHandlerKeepsInvalidJSONBodyInDebugLog(t *testing.T) {

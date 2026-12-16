@@ -113,11 +113,9 @@ it('removes a link while keeping the existing saved price', async () => {
       'billing_setting.billing_expr': expr,
     },
   }
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({
-      data: { success: true, data: { changes: [detached] } },
-    })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { changes: [detached] } },
+  })
   const patch = vi
     .spyOn(api, 'patch')
     .mockResolvedValue({ data: { success: true } })

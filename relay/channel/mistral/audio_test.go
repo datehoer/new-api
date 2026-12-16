@@ -145,7 +145,7 @@ func TestOCRAnnotatedPagePriceIsFrozenFromNativeBody(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	request, err := helper.GetAndValidateOCRRequest(c)
 	require.NoError(t, err)
-	frozen, err := helper.ResolveIncomingBillingExprRequestInput(c, &relaycommon.RelayInfo{})
+	frozen, err := helper.ResolveIncomingBillingExprRequestInput(c, &relaycommon.RelayInfo{}, true)
 	require.NoError(t, err)
 	expression := `param("document_annotation_format") != nil ? tier("annotated", usd(ocr_pages * 0.003)) : tier("standard", usd(ocr_pages * 0.002))`
 	cost, trace, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{OCRPages: float64(request.PageReservation)}, frozen)
