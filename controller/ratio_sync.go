@@ -363,7 +363,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 			if lastErr != nil {
 				logger.LogWarn(c.Request.Context(), common.LogText("http error on %s: %s", chItem.Name, lastErr.Error()))
-				ch <- upstreamResult{Name: uniqueName, Err: lastErr.Error()}
+				ch <- upstreamResult{Name: uniqueName, Err: common.PublicError(lastErr).Error()}
 				return
 			}
 			defer resp.Body.Close()
@@ -585,7 +585,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			testResults = append(testResults, dto.TestResult{
 				Name:   r.Name,
 				Status: "error",
-				Error:  r.Err,
+				Error:  common.PublicErrorText(r.Err),
 			})
 		} else {
 			testResults = append(testResults, dto.TestResult{
