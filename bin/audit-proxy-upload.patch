@@ -1,0 +1,67 @@
+--- a/src/proxy.mjs
++++ b/src/proxy.mjs
+@@ -310,8 +310,4 @@
+     req.on("data", (chunk) => state.requestCollector.add(chunk));
+     req.on("end", () => {
+-      state.requestEnded = true;
+-      persistWhenComplete();
+-    });
+-    req.on("aborted", () => {
+       state.requestEnded = true;
+       persistWhenComplete();
+@@ -344,5 +340,17 @@
+     );
+
++    // pipe() leaves the destination open when its source aborts. A partial
++    // Content-Length request would otherwise wait for bytes that cannot arrive.
++    req.once("aborted", () => {
++      state.requestEnded = true;
++      state.responseEnded = true;
++      state.status ||= 499;
++      state.upstreamError = "client_upload_aborted";
++      upstreamRequest.destroy();
++      persistWhenComplete();
++    });
++
+     upstreamRequest.on("error", (error) => {
++      if (state.upstreamError === "client_upload_aborted") return;
+       state.status = 502;
+       state.upstreamError = error?.code ?? error?.name ?? "upstream_error";
+--- a/test/proxy.test.mjs
++++ b/test/proxy.test.mjs
+@@ -94,2 +94,35 @@
+   await fs.rm(temporary, { recursive: true, force: true });
+ });
++
++test("closing a partial upload cancels the gateway request", {timeout: 5000}, async (t) => {
++  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "new-api-abort-"));
++  const received = Promise.withResolvers();
++  const aborted = Promise.withResolvers();
++  const upstream = http.createServer((req) => {
++    req.once("data", () => received.resolve());
++    req.once("aborted", () => aborted.resolve());
++  });
++  const port = await listen(upstream);
++  const proxy = createAuditProxy({
++    upstream: `http://127.0.0.1:${port}`,
++    spoolDir: path.join(temporary, "pending"),
++    indexPath: path.join(temporary, "index.jsonl"),
++  });
++  const proxyPort = await listen(proxy);
++  const client = http.request({
++    host: "127.0.0.1", port: proxyPort, method: "POST",
++    path: "/v1/chat/completions", headers: {"content-length": 1000},
++  });
++  client.on("error", () => {});
++  t.after(async () => {
++    client.destroy();
++    proxy.closeAllConnections();
++    upstream.closeAllConnections();
++    await Promise.all([close(proxy), close(upstream)]);
++    await fs.rm(temporary, {recursive: true, force: true});
++  });
++  client.write('{"model":"offline",');
++  await received.promise;
++  client.destroy();
++  await aborted.promise;
++});
