@@ -16,6 +16,11 @@ var builtinBillingExpr = map[string]string{
 	"models/gemini-4-live": `tier("live", p * 0.75 + ai * 3 + img * 1 + c * 4.5 + ao * 12)`,
 	// https://developers.openai.com/api/docs/pricing#live-session-duration
 	"gpt-live-1.2": `tier("live", usd((live_active_seconds * 0.05 + live_standby_seconds * 0.02) / 60))`,
+	// QwenCloud Singapore (International), USD per processed audio second
+	// for Flash and per recognized speech second for Filetrans.
+	// https://docs.qwencloud.com/developer-guides/getting-started/model-prices
+	"qwen-audio-3.0-asr-flash":           `tier("base", u("seconds") * 0.000035)`,
+	"qwen-audio-3.0-asr-flash-filetrans": `tier("base", u("seconds") * 0.000035)`,
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09).
 	// The Images API reports image output in output_tokens, normalized to c.
 	"gpt-image-2":            `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,
