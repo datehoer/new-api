@@ -162,3 +162,12 @@ func TestHTTPAccountingDrainJoinsHijackedSettlement(t *testing.T) {
 	drain.ServeHTTP(late, req)
 	assert.Equal(t, http.StatusServiceUnavailable, late.Code)
 }
+
+func TestMySQLReadinessStopsBeforeMigration(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, waitForMySQL(ctx, "tcp(127.0.0.1:1)/offline"), context.Canceled)
+	err := waitForMySQL(ctx, "invalid-configuration")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "invalid-configuration")
+}

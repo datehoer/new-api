@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -72,6 +73,12 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		return
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	if elapsed, ok := common.GetContextKeyType[time.Duration](ctx, constant.ContextKeyDistributionTime); ok {
+		other.SetAdmin("pre_relay_ms", elapsed.Milliseconds())
+		if read, ok := common.GetContextKeyType[time.Duration](ctx, constant.ContextKeyBodyReadTime); ok {
+			other.SetAdmin("body_read_ms", read.Milliseconds())
+		}
+	}
 	if relayInfo != nil {
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {
 			other.SetAdmin("billing_model", billingModel)

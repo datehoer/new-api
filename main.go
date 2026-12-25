@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 	"github.com/joho/godotenv"
 
 	_ "net/http/pprof"
@@ -250,6 +252,10 @@ func main() {
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
 		Handler: handlers,
+		// Bound uploads independently of streaming response duration.
+		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       time.Duration(common.GetEnvOrDefault("HTTP_UPLOAD_TIMEOUT_SECONDS", 300)) * time.Second,
+		IdleTimeout:       120 * time.Second,
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
 			return context.WithValue(ctx, httpConnectionContextKey{}, conn)
 		},
@@ -432,6 +438,35 @@ func InjectGoogleAnalytics() {
 	indexPage = bytes.ReplaceAll(indexPage, placeholder, analyticsInject)
 }
 
+// Probe only the connection, never retry migrations or expose a DSN in logs.
+// This is opt-in for deployments where MySQL starts independently of the API.
+func waitForMySQL(ctx context.Context, dsn string) error {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil || cfg.DBName == "" {
+		return errors.New("MySQL readiness requires a valid database configuration")
+	}
+	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 3*time.Second, 3*time.Second, 3*time.Second
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return errors.New("invalid MySQL readiness configuration")
+	}
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	for attempt := 0; ; attempt++ {
+		if err := db.PingContext(ctx); err == nil {
+			return nil
+		}
+		if attempt == 0 {
+			common.SysLog("Waiting for MySQL before starting New API")
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("MySQL readiness: %w", ctx.Err())
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
 func InitResources() error {
 	// Initialize resources here if needed
 	// This is a placeholder function for future resource initialization
@@ -451,6 +486,15 @@ func InitResources() error {
 	ratio_setting.InitRatioSettings()
 
 	service.InitHttpClient()
+
+	if seconds := common.GetEnvOrDefault("MYSQL_STARTUP_WAIT_SECONDS", 0); seconds > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+		err = waitForMySQL(ctx, os.Getenv("SQL_DSN"))
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 
 	// Initialize SQL Database
 	err = model.InitDB()

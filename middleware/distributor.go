@@ -70,6 +70,18 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		_, pinned, _ := constraints.ResolvedPin()
+		// The legacy Pi client used the unprefixed Ollama name. Preserve explicit
+		// routes (even disabled ones), restricted tokens and every other caller.
+		if !pinned && requestPath == "/v1/messages" && modelRequest.Model == "deepseek-v4.1-flash" &&
+			common.GetContextKeyString(c, constant.ContextKeyUsingGroup) == "pi" &&
+			!common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+			token := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
+			if token > 0 && token == common.GetEnvOrDefault("PI_LEGACY_FLASH_TOKEN_ID", 0) {
+				if exists, err := model.IsModelConfiguredForGroups([]string{"pi"}, modelRequest.Model); err == nil && !exists {
+					modelRequest.Model = "ollama/" + modelRequest.Model
+				}
+			}
+		}
 		if !pinned {
 			// Select a channel for the user
 			// check token model mapping
@@ -149,7 +161,14 @@ func Distribute() func(c *gin.Context) {
 				return
 			}
 		}
-		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
+		now := time.Now()
+		start := common.GetContextKeyTime(c, constant.ContextKeyHTTPArrival)
+		if start.IsZero() || c.Request.Method != http.MethodPost {
+			start = now
+		} else {
+			common.SetContextKey(c, constant.ContextKeyDistributionTime, now.Sub(start))
+		}
+		common.SetContextKey(c, constant.ContextKeyRequestStartTime, start)
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {

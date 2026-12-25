@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -16,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -668,4 +671,54 @@ func TestRealtimeHandshakeUsesQueryWithoutReadingJSON(t *testing.T) {
 		assert.True(t, selectChannel)
 		assert.Equal(t, "gpt-realtime", req.Model)
 	}
+}
+
+func TestPiLegacyModelAndIngressTiming(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	t.Setenv("PI_LEGACY_FLASH_TOKEN_ID", "17")
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	const bare = "deepseek-v4.1-flash"
+	const alias = "ollama/" + bare
+	ch := &model.Channel{Key: "local-fixture", Type: constant.ChannelTypeOpenAI, Group: "pi,other", Models: alias, Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	model.InitChannelCache()
+	for _, tc := range []struct {
+		path, group string
+		token       int
+		restricted  bool
+		status      int
+	}{
+		{"/v1/messages", "pi", 17, false, 204},
+		{"/v1/messages", "pi", 99, false, 404},
+		{"/v1/messages", "other", 17, false, 404},
+		{"/v1/chat/completions", "pi", 17, false, 404},
+		{"/v1/messages", "pi", 17, true, 404},
+	} {
+		router := gin.New()
+		var arrival time.Time
+		router.POST(tc.path, RequestId(), func(c *gin.Context) {
+			arrival = common.GetContextKeyTime(c, constant.ContextKeyHTTPArrival)
+			assert.False(t, arrival.IsZero())
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+			common.SetContextKey(c, constant.ContextKeyTokenId, tc.token)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, tc.restricted)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{bare: true})
+		}, Distribute(), func(c *gin.Context) {
+			assert.Equal(t, alias, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+			assert.Equal(t, arrival, common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime))
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, nil, other)
+			meta := other.Snapshot()["admin_info"].(map[string]any)
+			assert.Contains(t, meta, "body_read_ms")
+			assert.Contains(t, meta, "pre_relay_ms")
+			c.Status(204)
+		})
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(`{"model":"deepseek-v4.1-flash"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		assert.Equal(t, tc.status, w.Code, w.Body.String())
+	}
+	assert.Equal(t, http.StatusRequestTimeout, invalidRequestStatus(fmt.Errorf("body: %w", os.ErrDeadlineExceeded)))
 }

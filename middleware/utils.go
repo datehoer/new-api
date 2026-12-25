@@ -1,7 +1,9 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
+	"os"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -57,8 +59,11 @@ func abortTokenAuthMessage(c *gin.Context, statusCode int, message string, code 
 }
 
 // invalidRequestStatus is the status of a request whose body could not be
-// read or parsed: 413 when the body exceeds MAX_REQUEST_BODY_MB, else 400.
+// read or parsed. Treat expired upload deadlines as request timeouts.
 func invalidRequestStatus(err error) int {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return http.StatusRequestTimeout
+	}
 	if common.IsRequestBodyTooLargeError(err) {
 		return http.StatusRequestEntityTooLarge
 	}

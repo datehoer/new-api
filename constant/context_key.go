@@ -9,6 +9,9 @@ const (
 
 	ContextKeyOriginalModel    ContextKey = "original_model"
 	ContextKeyRequestStartTime ContextKey = "request_start_time"
+	ContextKeyHTTPArrival      ContextKey = "http_arrival"
+	ContextKeyBodyReadTime     ContextKey = "body_read_time"
+	ContextKeyDistributionTime ContextKey = "distribution_time"
 
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"
