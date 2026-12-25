@@ -59,6 +59,12 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 	if usedVars["ocr_pages"] && (math.IsNaN(params.OCRPages) || math.IsInf(params.OCRPages, 0) || params.OCRPages < 0 || params.OCRPages > MaxOCRPages || math.Trunc(params.OCRPages) != params.OCRPages) {
 		return 0, trace, fmt.Errorf("ocr_pages is outside the supported range")
 	}
+	if usedVars["live_active_seconds"] || usedVars["live_standby_seconds"] {
+		total := params.LiveActiveSeconds + params.LiveStandbySeconds
+		if math.IsNaN(total) || params.LiveActiveSeconds < 0 || params.LiveStandbySeconds < 0 || total > MaxAudioBillingSeconds {
+			return 0, trace, fmt.Errorf("invalid live session duration")
+		}
+	}
 	if usedVars["audio_seconds"] && (math.IsNaN(params.AudioSeconds) || math.IsInf(params.AudioSeconds, 0) || params.AudioSeconds < 0 || params.AudioSeconds > MaxAudioBillingSeconds) {
 		return 0, trace, fmt.Errorf("audio_seconds is outside the supported range")
 	}
@@ -77,24 +83,26 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 	}
 
 	env := map[string]any{
-		"image_count":   float64(imageCount),
-		"p":             params.P,
-		"c":             params.C,
-		"len":           params.Len,
-		"cr":            params.CR,
-		"cc":            params.CC,
-		"cc1h":          params.CC1h,
-		"img":           params.Img,
-		"img_cr":        params.ImgCR,
-		"img_o":         params.ImgO,
-		"ai":            params.AI,
-		"ai_cr":         params.AICR,
-		"ao":            params.AO,
-		"audio_seconds": params.AudioSeconds,
-		"ocr_pages":     params.OCRPages,
-		"text_chars":    params.TextChars,
-		"usd":           func(amount float64) float64 { return amount * 1_000_000 },
-		"cc12h":         params.CC12h,
+		"image_count":          float64(imageCount),
+		"p":                    params.P,
+		"c":                    params.C,
+		"len":                  params.Len,
+		"cr":                   params.CR,
+		"cc":                   params.CC,
+		"cc1h":                 params.CC1h,
+		"img":                  params.Img,
+		"img_cr":               params.ImgCR,
+		"img_o":                params.ImgO,
+		"ai":                   params.AI,
+		"ai_cr":                params.AICR,
+		"ao":                   params.AO,
+		"audio_seconds":        params.AudioSeconds,
+		"live_active_seconds":  params.LiveActiveSeconds,
+		"live_standby_seconds": params.LiveStandbySeconds,
+		"ocr_pages":            params.OCRPages,
+		"text_chars":           params.TextChars,
+		"usd":                  func(amount float64) float64 { return amount * 1_000_000 },
+		"cc12h":                params.CC12h,
 		"tier": func(name string, value float64) float64 {
 			trace.MatchedTier = name
 			trace.Cost = value

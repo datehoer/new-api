@@ -371,13 +371,18 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 			if used["ai_cr"] {
 				other.SetPublic("audio_cache_tokens", tokens.AICR)
 			}
-			other.SetPublic("billing_tokens", map[string]float64{
+			billingTokens := map[string]float64{
 				"p": tokens.P, "c": tokens.C, "len": tokens.Len,
 				"cr": tokens.CR, "cc": tokens.CC, "cc1h": tokens.CC1h, "cc12h": tokens.CC12h,
 				"img": tokens.Img, "img_cr": tokens.ImgCR, "img_o": tokens.ImgO, "ai_cr": tokens.AICR,
 				"ai": tokens.AI, "ao": tokens.AO,
 				"audio_seconds": tokens.AudioSeconds, "text_chars": tokens.TextChars, "ocr_pages": tokens.OCRPages,
-			})
+			}
+			if used["live_active_seconds"] || used["live_standby_seconds"] {
+				billingTokens["live_active_seconds"] = tokens.LiveActiveSeconds
+				billingTokens["live_standby_seconds"] = tokens.LiveStandbySeconds
+			}
+			other.SetPublic("billing_tokens", billingTokens)
 		}
 		if result.ImageCount != nil {
 			other.SetPublic("image_count", *result.ImageCount)

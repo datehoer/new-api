@@ -444,6 +444,14 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
+	// A Realtime handshake has no JSON body, even when the client sends
+	// Content-Type: application/json. The query is the sole source of its model.
+	if c.Request.Method == http.MethodGet && c.Request.URL.Path == "/v1/realtime" {
+		return &ModelRequest{Model: c.Query("model")}, true, nil
+	}
+	if modelName := c.GetString("native_live_model"); modelName != "" {
+		return &ModelRequest{Model: modelName}, true, nil
+	}
 	if modelName := c.GetString("resolved_task_model"); modelName != "" {
 		modelRequest.Model = modelName
 	} else if strings.Contains(c.Request.URL.Path, "/mj/") {
@@ -531,10 +539,6 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			return nil, false, err
 		}
 		modelRequest.Model = req.Model
-	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/realtime") {
-		//wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-10-01
-		modelRequest.Model = c.Query("model")
 	}
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/moderations") {
 		if modelRequest.Model == "" {

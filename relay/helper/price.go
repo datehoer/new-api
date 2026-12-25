@@ -423,6 +423,12 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		params.OCRPages = info.BillingOCRPages
 		info.ForcePreConsume = true
 	}
+	if used["live_active_seconds"] || used["live_standby_seconds"] {
+		if info.RequestURLPath != "/v1/live/sessions" || info.RelayFormat != types.RelayFormatOpenAIRealtime {
+			return hosttypes.PriceData{}, errors.New("live duration pricing requires a native live session")
+		}
+		params.LiveActiveSeconds = 60
+	}
 	if used["audio_seconds"] {
 		if info.RelayMode != relayconstant.RelayModeAudioTranscription && info.RelayMode != relayconstant.RelayModeAudioTranslation {
 			return hosttypes.PriceData{}, errors.New("audio duration pricing requires a file transcription or translation request")

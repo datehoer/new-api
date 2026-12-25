@@ -90,6 +90,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 		defer ws.Close()
+		if path := nativeLivePath(c.Query("model")); path != "" {
+			helper.WssError(c, ws, types.OpenAIError{
+				Type: "invalid_request_error", Code: "native_live_endpoint_required", Param: "model",
+				Message: "This model uses its native Live protocol. Connect via WebSocket to " + path,
+			})
+			return
+		}
 	}
 
 	var relayInfo *relaycommon.RelayInfo

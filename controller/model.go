@@ -175,7 +175,22 @@ func getPreferredModelOwners(modelNames []string, groups []string) map[string]st
 	return owners
 }
 
-func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.OpenAIModels {
+type listedModel struct {
+	dto.OpenAIModels
+	Capabilities map[string]any `json:"capabilities,omitempty"`
+}
+
+func nativeLivePath(name string) string {
+	switch name {
+	case gptLiveModel:
+		return OpenAILivePath
+	case geminiLiveModel, "gemini-4-live":
+		return GeminiLivePath
+	}
+	return ""
+}
+
+func buildOpenAIModel(modelName string, ownerByModel map[string]string) listedModel {
 	var oaiModel dto.OpenAIModels
 	if staticModel, ok := openAIModelsMap[modelName]; ok {
 		oaiModel = staticModel
@@ -190,8 +205,28 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
 	if owner, ok := ownerByModel[modelName]; ok && owner != "" {
 		oaiModel.OwnedBy = owner
 	}
-	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
-	return oaiModel
+	item := listedModel{OpenAIModels: oaiModel}
+	path := nativeLivePath(modelName)
+	if path == "" {
+		item.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
+		return item
+	}
+	item.Capabilities = map[string]any{
+		"websocket": true, "websocket_path": path, "openai_realtime": false,
+		"audio_input": true, "audio_output": true, "video_input": true,
+	}
+	if path == GeminiLivePath {
+		item.SupportedEndpointTypes = []types.EndpointType{"gemini-live"}
+		item.Capabilities["function_calling"] = true
+		item.Capabilities["video_transport"] = "websocket"
+	} else {
+		item.SupportedEndpointTypes = []types.EndpointType{"openai-live"}
+		item.Capabilities["client_delegation"] = true
+		item.Capabilities["webrtc"] = true
+		item.Capabilities["webrtc_path"] = path
+		item.Capabilities["video_transport"] = "webrtc"
+	}
+	return item
 }
 
 type modelListGroups struct {
@@ -289,7 +324,7 @@ func ListModels(c *gin.Context, modelType int) {
 	if len(ownerGroups) > 0 {
 		ownerByModel = getPreferredModelOwners(userModelNames, ownerGroups)
 	}
-	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
+	userOpenAiModels := make([]listedModel, 0, len(userModelNames))
 	for _, modelName := range userModelNames {
 		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
 	}

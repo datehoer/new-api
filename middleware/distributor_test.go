@@ -657,3 +657,15 @@ func TestGeminiImageResourceNameResolution(t *testing.T) {
 		assert.Equal(t, tc.status, w.Code, w.Body.String())
 	}
 }
+
+func TestRealtimeHandshakeUsesQueryWithoutReadingJSON(t *testing.T) {
+	for _, contentType := range []string{"", "application/json"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime?model=gpt-realtime", nil)
+		c.Request.Header.Set("Content-Type", contentType)
+		req, selectChannel, err := getModelRequest(c)
+		require.NoError(t, err)
+		assert.True(t, selectChannel)
+		assert.Equal(t, "gpt-realtime", req.Model)
+	}
+}

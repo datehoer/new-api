@@ -61,6 +61,12 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
+	// Live sessions select their model in the initial frame, after token authentication.
+	live := router.Group("", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), controller.LiveCredentials, middleware.TokenAuth(), middleware.ModelRequestRateLimit(), controller.LiveStart, middleware.Distribute())
+	live.GET(controller.GeminiLivePath, controller.LiveRelay)
+	live.GET(controller.OpenAILivePath, controller.LiveRelay)
+	live.POST(controller.OpenAILivePath, controller.LiveRelay)
+
 	playgroundRouter := router.Group("/pg")
 	playgroundRouter.Use(middleware.RouteTag("relay"))
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
